@@ -1,6 +1,7 @@
 #import "A15Common.h"
 #import "A15Actions.h"
 #import "A15Geometry.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <notify.h>
@@ -83,7 +84,36 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 @end
 
 @interface A15PanelController : UIViewController <UIGestureRecognizerDelegate>
+- (BOOL)acceptsTouch:(UITouch *)touch;
 @end
+
+#pragma mark Corner gesture
+
+// SpringBoard's edge swipe with the corner check built in. A delegate can't do this: system
+// gestures don't reliably ask it. Failing on touch-down also frees Control Center at once.
+static __weak A15PanelController *gateOwner;
+static Class cornerPanClass;
+
+static void cornerTouchesBegan(UIGestureRecognizer *self, SEL _cmd, NSSet<UITouch *> *touches, UIEvent *event) {
+    if (self.state == UIGestureRecognizerStatePossible && self.numberOfTouches == 0 && ![gateOwner acceptsTouch:touches.anyObject]) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    struct objc_super up = { self, class_getSuperclass(cornerPanClass) };
+    ((void (*)(struct objc_super *, SEL, id, id))objc_msgSendSuper)(&up, _cmd, touches, event);
+}
+static Class makeCornerPanClass(void) {
+    if (cornerPanClass) return cornerPanClass;
+    Class base = NSClassFromString(@"SBScreenEdgePanGestureRecognizer") ?: UIScreenEdgePanGestureRecognizer.class;
+    Class c = objc_allocateClassPair(base, "A15CornerPanGestureRecognizer", 0);
+    if (!c) return base;
+    SEL began = @selector(touchesBegan:withEvent:);
+    class_addMethod(c, began, (IMP)cornerTouchesBegan, method_getTypeEncoding(class_getInstanceMethod(base, began)));
+    objc_registerClassPair(c);
+    return cornerPanClass = c;
+}
+
+#pragma mark Panel
 @implementation A15PanelController {
     A15Window *_window;
     UIView *_canvas;                       // rotated to match the frontmost app
@@ -97,7 +127,7 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
     UIImpactFeedbackGenerator *_haptic;
     NSArray<NSDictionary *> *_infos;
     NSInteger _selected;                   // -1 cancel, -2 nothing yet
-    NSUInteger _generation;
+    NSUInteger _generation, _logged;
 }
 
 - (BOOL)_canShowWhileLocked { return YES; }
@@ -133,8 +163,8 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 }
 
 - (void)installGesture {
-    Class panC = NSClassFromString(@"SBScreenEdgePanGestureRecognizer") ?: UIScreenEdgePanGestureRecognizer.class;
-    _pan = [[panC alloc] initWithTarget:self action:@selector(panned:)];
+    gateOwner = self;
+    _pan = [[makeCornerPanClass() alloc] initWithTarget:self action:@selector(panned:)];
     _pan.delegate = self;
     _pan.edges = UIRectEdgeBottom;
     if ([_pan respondsToSelector:@selector(_edgeRegionSize)]) _baseEdge = [_pan _edgeRegionSize];
@@ -170,6 +200,7 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 - (void)reload {
     CFPreferencesAppSynchronize(A15_DOMAIN);
     if (_active) [self finishPerforming:NO];
+    _logged = 0;
     _bottom = ![pref(@"verticalPosition", @"bottom") isEqual:@"top"];
     _left = [pref(@"horizontalPosition", @"right") isEqual:@"left"];
     _lockOnly = [pref(@"lockscreenOnly", @NO) boolValue];
@@ -217,14 +248,27 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 
 #pragma mark Gesture
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
-    if (g != _pan || !_infos.count) return NO;
-    if (_active) return YES;
-    [self matchOrientation];
-    return [self flip:[t locationInView:_canvas]].x <= A15CornerReach(_sensitivity, _canvas.bounds.size.width);
+// Where a touch went down, as a distance from the active corner. Worked out from the screen's
+// fixed coordinates because the arc's own window is hidden at this point.
+- (CGPoint)cornerPointForTouch:(UITouch *)t {
+    CGPoint p = [t locationInView:nil];
+    if (t.window) p = [t.window convertPoint:p toCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
+    p = CGPointApplyAffineTransform(CGPointMake(p.x - _canvas.center.x, p.y - _canvas.center.y), CGAffineTransformInvert(_canvas.transform));
+    CGSize s = _canvas.bounds.size;
+    return [self flip:CGPointMake(p.x + s.width / 2, p.y + s.height / 2)];
 }
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
-    return _infos.count && !_active && (!_lockOnly || A15DeviceLocked());
+- (double)reach { return A15CornerReach(_sensitivity, _canvas.bounds.size.width); }
+
+- (BOOL)acceptsTouch:(UITouch *)t {
+    if (!_infos.count || _active || !t || (_lockOnly && !A15DeviceLocked())) return NO;
+    [self matchOrientation];
+    CGPoint p = [self cornerPointForTouch:t];
+    BOOL ok = p.x <= [self reach];
+    if (p.y < 40 && _logged < 30) {   // a few edge touches are enough to diagnose with
+        _logged++;
+        A15Log(@"touch %.0f across, %.0f up from the corner: %@", p.x, p.y, ok ? @"accepted" : @"left alone");
+    }
+    return ok;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
     return g == _pan && [other isKindOfClass:UIScreenEdgePanGestureRecognizer.class];
@@ -233,7 +277,19 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 - (void)panned:(UIScreenEdgePanGestureRecognizer *)g {
     @try {
         switch (g.state) {
-            case UIGestureRecognizerStateBegan:     [self begin]; [self update:g]; break;
+            case UIGestureRecognizerStateBegan: {
+                // Second check, on where the swipe really came from, with room for the first few points of travel.
+                [self matchOrientation];
+                CGPoint now = [self flip:[g locationInView:_canvas]], moved = [g translationInView:_canvas];
+                double from = now.x - (_left ? moved.x : -moved.x);
+                if (from > [self reach] + 25) {
+                    A15Log(@"ignored a swipe from %.0f pt across", from);
+                    g.enabled = NO; g.enabled = YES;
+                    break;
+                }
+                [self begin]; [self update:g];
+                break;
+            }
             case UIGestureRecognizerStateChanged:   [self update:g]; break;
             case UIGestureRecognizerStateEnded:     [self update:g]; [self finishPerforming:YES]; break;
             case UIGestureRecognizerStateCancelled:
