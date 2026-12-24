@@ -1,0 +1,36 @@
+{
+  "api": 1,
+  "id": "arc15",
+  "name": "ARC15",
+  "icon": "arc15.png",
+  "actions": [
+    {
+      "command": "open",
+      "name": "Open ARC15",
+      "run": [
+        {
+          "notify": "com.0utlier.arc15/show"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "notify": "com.0utlier.arc15/button",
+      "trigger": {
+        "id": "button",
+        "name": "Button",
+        "states": {
+          "1": "1",
+          "2": "2",
+          "3": "3",
+          "4": "4",
+          "5": "5",
+          "6": "6",
+          "7": "7",
+          "8": "8"
+        }
+      }
+    }
+  ]
+}

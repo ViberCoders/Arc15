@@ -1,0 +1,13 @@
+Package: com.0utlier.arc15
+Name: ARC15
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Section: Tweaks
+Description: Your apps and controls on an arc. Swipe in from a corner, slide to a button, let go.
+ For rootless iOS 15. Works with Remote Companion.
+ A new tweak inspired by Arc by Muirey03, with its own code and artwork.
+Author: 0utlier
+Maintainer: 0utlier
+Icon: file:///var/jb/Library/PreferenceBundles/ARC15Prefs.bundle/icon@3x.png
+Depends: firmware (>= 15.0), ellekit | mobilesubstrate, preferenceloader
+Conflicts: com.muirey03.arc

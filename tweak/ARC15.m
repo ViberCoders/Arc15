@@ -1,0 +1,403 @@
+#import "A15Common.h"
+#import "A15Actions.h"
+#import "A15Geometry.h"
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <notify.h>
+
+@interface UIScreenEdgePanGestureRecognizer (A15Private)
+- (double)_edgeRegionSize;
+- (void)_setEdgeRegionSize:(double)s;
+- (double)_bottomEdgeRegionSize;
+- (void)_setBottomEdgeRegionSize:(double)s;
+@end
+
+#pragma mark Settings
+
+static id pref(NSString *key, id fallback) {
+    id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, A15_DOMAIN));
+    return v ?: fallback;
+}
+static double prefNum(NSString *key, double fallback, double lo, double hi) {
+    id v = pref(key, @(fallback));
+    double d = [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : fallback;
+    return fmin(fmax(d, lo), hi);
+}
+
+#pragma mark Button
+
+@interface A15ButtonView : UIView
+@property (nonatomic, copy) NSDictionary *info;
+@property (nonatomic) BOOL selected;
+@end
+@implementation A15ButtonView {
+    UIVisualEffectView *_blur;
+    UIImageView *_icon;
+    BOOL _isAppIcon;
+}
+- (instancetype)initWithInfo:(NSDictionary *)info size:(CGFloat)size {
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, size, size)])) return nil;
+    _info = [info copy];
+    self.userInteractionEnabled = NO;
+    self.layer.cornerRadius = size / 2;
+    self.clipsToBounds = YES;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+
+    if ([info[@"type"] isEqual:@"app"]) {
+        UIImage *img = A15AppIcon(info[@"bundleID"], 2);
+        if (img) { _isAppIcon = YES; _icon = [[UIImageView alloc] initWithImage:img]; }
+    }
+    if (!_icon) {
+        _icon = [UIImageView new];
+        _icon.tintColor = UIColor.whiteColor;
+        _blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+        _blur.frame = self.bounds;
+        [self addSubview:_blur];
+    }
+    _icon.contentMode = UIViewContentModeScaleAspectFit;
+    CGFloat inset = _isAppIcon ? 0 : size * 0.27;
+    _icon.frame = CGRectInset(self.bounds, inset, inset);
+    [self addSubview:_icon];
+    [self refresh];
+    return self;
+}
+- (void)refresh {
+    if (_isAppIcon) return;
+    NSString *name = [_info[@"type"] isEqual:@"cancel"] ? @"xmark" : A15SymbolForButton(_info);
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightMedium];
+    _icon.image = [UIImage systemImageNamed:name withConfiguration:cfg] ?: [UIImage systemImageNamed:@"questionmark" withConfiguration:cfg];
+}
+@end
+
+#pragma mark Window
+
+// Touches pass straight through, except while the arc is held open for tapping.
+@interface A15Window : UIWindow
+@property (nonatomic) BOOL takesTouches;
+@end
+@implementation A15Window
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e { return _takesTouches ? [super hitTest:p withEvent:e] : nil; }
+- (BOOL)_shouldCreateContextAsSecure { return YES; }                     // visible on the Lock Screen
+- (BOOL)_canBecomeKeyWindow { return NO; }
+- (BOOL)_canAffectStatusBarAppearance { return NO; }
+@end
+
+@interface A15PanelController : UIViewController <UIGestureRecognizerDelegate>
+@end
+@implementation A15PanelController {
+    A15Window *_window;
+    UIView *_canvas;                       // rotated to match the frontmost app
+    UIScreenEdgePanGestureRecognizer *_pan;
+    double _baseEdge, _baseBottomEdge;
+    NSMutableArray<A15ButtonView *> *_buttons;
+    A15ButtonView *_cancel;
+    A15Layout _layout;
+    BOOL _bottom, _left, _lockOnly, _active, _expanded, _pinned;
+    double _dragDistance, _areaFraction, _progress, _builtFor;
+    UIImpactFeedbackGenerator *_haptic;
+    NSArray<NSDictionary *> *_infos;
+    NSInteger _selected;                   // -1 cancel, -2 nothing yet
+    NSUInteger _generation;
+}
+
+- (BOOL)_canShowWhileLocked { return YES; }
+- (BOOL)shouldAutorotate { return NO; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskPortrait; }
+
+- (void)install {
+    _buttons = [NSMutableArray new];
+    _window = [[A15Window alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    if (!_window.windowScene) {
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+            if ([s isKindOfClass:UIWindowScene.class] && ((UIWindowScene *)s).screen == UIScreen.mainScreen) {
+                _window.windowScene = (UIWindowScene *)s;
+                break;
+            }
+    }
+    A15Log(@"window scene: %@", _window.windowScene ? NSStringFromClass(_window.windowScene.class) : @"none");
+    _window.windowLevel = UIWindowLevelAlert - 1;
+    _window.backgroundColor = UIColor.clearColor;
+    _window.rootViewController = self;
+    self.view.backgroundColor = UIColor.clearColor;
+    _canvas = [[UIView alloc] initWithFrame:self.view.bounds];
+    [self.view addSubview:_canvas];
+    [_canvas addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)]];
+    _haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    _window.hidden = YES;
+
+    [self installGesture];
+    [self reload];
+    int changed, show;
+    notify_register_dispatch(A15_CHANGED, &changed, dispatch_get_main_queue(), ^(int t) { [self reload]; });
+    notify_register_dispatch(A15_SHOW, &show, dispatch_get_main_queue(), ^(int t) { [self togglePinned]; });
+}
+
+- (void)installGesture {
+    Class panC = NSClassFromString(@"SBScreenEdgePanGestureRecognizer") ?: UIScreenEdgePanGestureRecognizer.class;
+    _pan = [[panC alloc] initWithTarget:self action:@selector(panned:)];
+    _pan.delegate = self;
+    _pan.edges = UIRectEdgeBottom;
+    if ([_pan respondsToSelector:@selector(_edgeRegionSize)]) _baseEdge = [_pan _edgeRegionSize];
+    if ([_pan respondsToSelector:@selector(_bottomEdgeRegionSize)]) _baseBottomEdge = [_pan _bottomEdgeRegionSize];
+    A15Log(@"default edge regions: %.1f / bottom %.1f", _baseEdge, _baseBottomEdge);
+
+    Class sbC = NSClassFromString(@"SBSystemGestureManager");
+    SEL main = NSSelectorFromString(@"mainDisplayManager");
+    id sb = [sbC respondsToSelector:main] ? ((id (*)(id, SEL))objc_msgSend)(sbC, main) : nil;
+    id identity = [self ivar:"_displayIdentity" of:sb];
+    Class uiC = NSClassFromString(@"_UISystemGestureManager");
+    id ui = [uiC respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(uiC, @selector(sharedInstance)) : nil;
+    SEL add = NSSelectorFromString(@"addGestureRecognizer:toDisplayWithIdentity:");
+    if (!identity || ![ui respondsToSelector:add]) {
+        A15Log(@"FAILED to register the gesture (manager %@, display %@)", ui, identity);
+        return;
+    }
+    ((void (*)(id, SEL, id, id))objc_msgSend)(ui, add, _pan, identity);
+
+    // Inside our corner, the system's own edge swipes wait until ours has failed.
+    NSUInteger n = 0;
+    id others = [self ivar:"_touchGestures" of:sb];
+    if ([others isKindOfClass:NSSet.class])
+        for (UIGestureRecognizer *g in [others copy])
+            if (g != _pan && [g isKindOfClass:UIScreenEdgePanGestureRecognizer.class]) { [g requireGestureRecognizerToFail:_pan]; n++; }
+    A15Log(@"gesture registered, ahead of %lu system edge gestures", (unsigned long)n);
+}
+- (id)ivar:(const char *)name of:(id)o {
+    Ivar v = o ? class_getInstanceVariable(object_getClass(o), name) : NULL;
+    return v ? object_getIvar(o, v) : nil;
+}
+
+- (void)reload {
+    CFPreferencesAppSynchronize(A15_DOMAIN);
+    if (_active) [self finishPerforming:NO];
+    _bottom = ![pref(@"verticalPosition", @"bottom") isEqual:@"top"];
+    _left = ![pref(@"horizontalPosition", @"left") isEqual:@"right"];
+    _lockOnly = [pref(@"lockscreenOnly", @NO) boolValue];
+    _dragDistance = prefNum(@"maxDragDistance", 60, 20, 120);
+    _areaFraction = prefNum(@"activeAreaWidth", 25, 5, 100) / 100;
+
+    NSMutableArray *ok = [NSMutableArray new];
+    id stored = pref(@"buttons", A15DefaultButtons());
+    if (![stored isKindOfClass:NSArray.class]) stored = A15DefaultButtons();
+    for (NSDictionary *d in stored)
+        if (A15ButtonValid(d)) [ok addObject:d];
+    _infos = ok;
+    _builtFor = 0;
+
+    // Changing edges makes UIKit recompute the region sizes, so set those last.
+    _pan.edges = _bottom ? UIRectEdgeBottom : UIRectEdgeTop;
+    double k = prefNum(@"sensitivity", 2.5, 1, 5);
+    if (_baseEdge > 0 && [_pan respondsToSelector:@selector(_setEdgeRegionSize:)]) [_pan _setEdgeRegionSize:_baseEdge * k];
+    if (_baseBottomEdge > 0 && [_pan respondsToSelector:@selector(_setBottomEdgeRegionSize:)]) [_pan _setBottomEdgeRegionSize:_baseBottomEdge * k];
+}
+
+#pragma mark Geometry
+
+- (void)matchOrientation {
+    UIInterfaceOrientation o = UIInterfaceOrientationPortrait;
+    SEL s = NSSelectorFromString(@"activeInterfaceOrientation");
+    id app = UIApplication.sharedApplication;
+    if ([app respondsToSelector:s]) o = (UIInterfaceOrientation)((long long (*)(id, SEL))objc_msgSend)(app, s);
+    CGSize p = UIScreen.mainScreen.fixedCoordinateSpace.bounds.size;
+    CGFloat angle = o == UIInterfaceOrientationLandscapeLeft ? -M_PI_2 : o == UIInterfaceOrientationLandscapeRight ? M_PI_2
+                  : o == UIInterfaceOrientationPortraitUpsideDown ? M_PI : 0;
+    BOOL land = UIInterfaceOrientationIsLandscape(o);
+    _window.frame = (CGRect){CGPointZero, p};
+    _canvas.transform = CGAffineTransformIdentity;
+    _canvas.bounds = CGRectMake(0, 0, land ? p.height : p.width, land ? p.width : p.height);
+    _canvas.center = CGPointMake(p.width / 2, p.height / 2);
+    _canvas.transform = CGAffineTransformMakeRotation(angle);
+}
+// Canvas point <-> distance from the active corner.
+- (CGPoint)flip:(CGPoint)p {
+    CGSize s = _canvas.bounds.size;
+    return CGPointMake(_left ? p.x : s.width - p.x, _bottom ? s.height - p.y : p.y);
+}
+
+#pragma mark Gesture
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)t {
+    if (g != _pan || !_infos.count) return NO;
+    if (_active) return YES;
+    [self matchOrientation];
+    return [self flip:[t locationInView:_canvas]].x <= _canvas.bounds.size.width * _areaFraction;
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    return _infos.count && !_active && (!_lockOnly || A15DeviceLocked());
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
+    return g == _pan && [other isKindOfClass:UIScreenEdgePanGestureRecognizer.class];
+}
+
+- (void)panned:(UIScreenEdgePanGestureRecognizer *)g {
+    @try {
+        switch (g.state) {
+            case UIGestureRecognizerStateBegan:     [self begin]; [self update:g]; break;
+            case UIGestureRecognizerStateChanged:   [self update:g]; break;
+            case UIGestureRecognizerStateEnded:     [self update:g]; [self finishPerforming:YES]; break;
+            case UIGestureRecognizerStateCancelled:
+            case UIGestureRecognizerStateFailed:    [self finishPerforming:NO]; break;
+            default: break;
+        }
+    } @catch (NSException *e) {
+        A15Log(@"gesture threw %@: %@", e.name, e.reason);
+        _active = NO;
+        _window.hidden = YES;
+    }
+}
+
+// The views are kept between swipes, so opening the arc costs nothing but moving them.
+- (void)buildButtons {
+    CGSize s = _canvas.bounds.size;
+    double shortSide = fmin(s.width, s.height);
+    if (_builtFor == shortSide) {
+        for (A15ButtonView *b in _buttons) [b refresh];
+        return;
+    }
+    _builtFor = shortSide;
+    for (UIView *v in _canvas.subviews) [v removeFromSuperview];
+    [_buttons removeAllObjects];
+    _layout = A15MakeLayout((int)_infos.count, shortSide);
+    _cancel = [[A15ButtonView alloc] initWithInfo:@{@"type":@"cancel"} size:44];
+    [_canvas addSubview:_cancel];
+    for (NSDictionary *info in _infos) {
+        A15ButtonView *b = [[A15ButtonView alloc] initWithInfo:info size:_layout.size];
+        [_buttons addObject:b];
+        [_canvas addSubview:b];
+    }
+}
+
+- (void)begin {
+    _generation++;
+    _active = YES; _expanded = NO; _pinned = NO; _selected = -2; _progress = 0;
+    [self matchOrientation];
+    [self buildButtons];
+    [_haptic prepare];
+    [UIView performWithoutAnimation:^{ [self layoutAt:0]; }];
+    _window.hidden = NO;
+}
+
+- (void)layoutAt:(double)p {
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        double x, y; A15Center(_layout, (int)i, _bottom, p, &x, &y);
+        _buttons[i].center = [self flip:CGPointMake(x, y)];
+    }
+    double c = _layout.radius * 0.24 * p;
+    _cancel.center = [self flip:CGPointMake(c, c)];
+    [self scaleAt:p];
+    self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45 * p];
+}
+- (void)scaleAt:(double)p {
+    CGFloat base = fmax(p, 0.01);
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        CGFloat k = base * ((NSInteger)i == _selected ? 1.5 : 1);
+        _buttons[i].transform = CGAffineTransformMakeScale(k, k);
+    }
+    CGFloat k = base * (_selected == -1 ? 1.5 : 1);
+    _cancel.transform = CGAffineTransformMakeScale(k, k);
+}
+
+// The arc follows the finger directly, both ways, until it is fully open. Only the
+// growing and shrinking of the chosen button is animated.
+- (void)update:(UIPanGestureRecognizer *)g {
+    if (!_active || _pinned) return;
+    if (!_expanded) {
+        CGPoint t = [g translationInView:_canvas];
+        double inX = fmax(_left ? t.x : -t.x, 0), inY = fmax(_bottom ? -t.y : t.y, 0);
+        _progress = fmin(hypot(inX, inY) / A15Travel(_layout, _dragDistance), 1);
+        [self layoutAt:_progress];
+        if (_progress < 1) return;
+        _expanded = YES;
+    }
+    CGPoint p = [self flip:[g locationInView:_canvas]];
+    NSInteger hit = A15HitIndex(_layout, p.x, p.y, _bottom);
+    if (hit != _selected) [self chooseIndex:hit];
+}
+- (void)chooseIndex:(NSInteger)hit {
+    _selected = hit;
+    [_canvas bringSubviewToFront:hit >= 0 ? _buttons[hit] : _cancel];
+    [_haptic impactOccurred];
+    [_haptic prepare];
+    [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0.3
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ [self scaleAt:1]; } completion:nil];
+}
+
+- (void)finishPerforming:(BOOL)perform {
+    if (!_active) return;
+    _active = NO; _pinned = NO;
+    _window.takesTouches = NO;
+    NSDictionary *chosen = perform && _expanded && _selected >= 0 && _selected < (NSInteger)_buttons.count ? _buttons[_selected].info : nil;
+    _selected = -2;
+    NSUInteger gen = _generation;
+    // Screenshots and recordings must not catch the arc, so those wait for it to go.
+    BOOL wait = [chosen[@"type"] isEqual:@"screenshot"] || [chosen[@"type"] isEqual:@"record"];
+    [UIView animateWithDuration:fmax(0.3 * _progress, 0.05) delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                     animations:^{ [self layoutAt:0]; }
+                     completion:^(BOOL done) { if (gen == self->_generation) self->_window.hidden = YES; }];
+    if (!chosen) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait ? 400 * NSEC_PER_MSEC : 0), dispatch_get_main_queue(), ^{ A15Perform(chosen); });
+}
+
+#pragma mark Held open for tapping (Remote Companion's "Open ARC15")
+
+- (void)togglePinned {
+    if (_active) { if (_pinned) [self finishPerforming:NO]; return; }
+    if (!_infos.count) { A15Log(@"nothing to open, no buttons chosen"); return; }
+    [self begin];
+    _pinned = _expanded = YES;
+    _progress = 1;
+    _window.takesTouches = YES;
+    [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ [self layoutAt:1]; } completion:nil];
+    NSUInteger gen = _generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (gen == self->_generation && self->_pinned) [self finishPerforming:NO];
+    });
+}
+- (void)tapped:(UITapGestureRecognizer *)g {
+    if (!_pinned) return;
+    CGPoint p = [self flip:[g locationInView:_canvas]];
+    _selected = fabs(hypot(p.x, p.y) - _layout.radius) <= fmax(_layout.size, 44) ? A15HitIndex(_layout, p.x, p.y, _bottom) : -1;
+    [self finishPerforming:YES];
+}
+@end
+
+#pragma mark Start-up
+
+static A15PanelController *panel;
+
+static void start(void) {
+    @try {
+        A15LogEnvironment();
+        panel = [A15PanelController new];
+        [panel install];
+        A15Log(@"ready");
+    } @catch (NSException *e) {
+        A15Log(@"start-up threw %@: %@", e.name, e.reason);
+        panel = nil;
+    }
+}
+
+__attribute__((constructor)) static void A15Init(void) {
+    @autoreleasepool {
+        if (![NSBundle.mainBundle.bundleIdentifier isEqual:@"com.apple.springboard"]) return;
+        // Crash guard: two launches in a row that die early and we sit the next one out.
+        NSInteger failed = [NSString stringWithContentsOfFile:A15_GUARD encoding:NSUTF8StringEncoding error:nil].integerValue;
+        if (failed >= 2) {
+            [NSFileManager.defaultManager removeItemAtPath:A15_GUARD error:nil];
+            A15Log(@"SpringBoard stopped early twice, staying off until the next respring");
+            return;
+        }
+        if (failed == 0) A15LogReset();
+        [[NSString stringWithFormat:@"%ld", (long)failed + 1] writeToFile:A15_GUARD atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil
+                                                         queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+            dispatch_async(dispatch_get_main_queue(), ^{ start(); });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                [NSFileManager.defaultManager removeItemAtPath:A15_GUARD error:nil];
+            });
+        }];
+    }
+}
