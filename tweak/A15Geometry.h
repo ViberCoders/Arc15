@@ -29,6 +29,11 @@ static inline void A15Center(A15Layout l, int i, bool bottom, double progress, d
     *x = l.radius * progress * cos(a);
     *y = l.radius * progress * sin(a);
 }
+// How far from the corner, along the edge, a swipe may start. Sensitivity runs from 1 (right in
+// the corner) to 5. The cap keeps the middle of the edge free for Control Center.
+static inline double A15CornerReach(double sensitivity, double edgeLength) {
+    return fmin(20 + (sensitivity - 1) * 25, edgeLength * 0.4);
+}
 // How far the finger travels before the arc is fully open. Dividing by a fixed base radius
 // keeps the arc moving at the same speed under the finger however many buttons there are.
 static inline double A15Travel(A15Layout l, double dragDistance) {

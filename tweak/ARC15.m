@@ -93,7 +93,7 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
     A15ButtonView *_cancel;
     A15Layout _layout;
     BOOL _bottom, _left, _lockOnly, _active, _expanded, _pinned;
-    double _dragDistance, _areaFraction, _progress, _builtFor;
+    double _dragDistance, _sensitivity, _progress, _builtFor;
     UIImpactFeedbackGenerator *_haptic;
     NSArray<NSDictionary *> *_infos;
     NSInteger _selected;                   // -1 cancel, -2 nothing yet
@@ -171,10 +171,10 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
     CFPreferencesAppSynchronize(A15_DOMAIN);
     if (_active) [self finishPerforming:NO];
     _bottom = ![pref(@"verticalPosition", @"bottom") isEqual:@"top"];
-    _left = ![pref(@"horizontalPosition", @"left") isEqual:@"right"];
+    _left = [pref(@"horizontalPosition", @"right") isEqual:@"left"];
     _lockOnly = [pref(@"lockscreenOnly", @NO) boolValue];
     _dragDistance = prefNum(@"maxDragDistance", 60, 20, 120);
-    _areaFraction = prefNum(@"activeAreaWidth", 25, 5, 100) / 100;
+    _sensitivity = prefNum(@"sensitivity", 3, 1, 5);
 
     NSMutableArray *ok = [NSMutableArray new];
     id stored = pref(@"buttons", A15DefaultButtons());
@@ -186,9 +186,10 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 
     // Changing edges makes UIKit recompute the region sizes, so set those last.
     _pan.edges = _bottom ? UIRectEdgeBottom : UIRectEdgeTop;
-    double k = prefNum(@"sensitivity", 2.5, 1, 5);
-    if (_baseEdge > 0 && [_pan respondsToSelector:@selector(_setEdgeRegionSize:)]) [_pan _setEdgeRegionSize:_baseEdge * k];
-    if (_baseBottomEdge > 0 && [_pan respondsToSelector:@selector(_setBottomEdgeRegionSize:)]) [_pan _setBottomEdgeRegionSize:_baseBottomEdge * k];
+    if (_baseEdge > 0 && [_pan respondsToSelector:@selector(_setEdgeRegionSize:)]) [_pan _setEdgeRegionSize:_baseEdge * _sensitivity];
+    if (_baseBottomEdge > 0 && [_pan respondsToSelector:@selector(_setBottomEdgeRegionSize:)]) [_pan _setBottomEdgeRegionSize:_baseBottomEdge * _sensitivity];
+    A15Log(@"corner: %@ %@, sensitivity %.1f, swipes start within %.0f pt", _bottom ? @"bottom" : @"top", _left ? @"left" : @"right",
+           _sensitivity, A15CornerReach(_sensitivity, UIScreen.mainScreen.bounds.size.width));
 }
 
 #pragma mark Geometry
@@ -220,7 +221,7 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
     if (g != _pan || !_infos.count) return NO;
     if (_active) return YES;
     [self matchOrientation];
-    return [self flip:[t locationInView:_canvas]].x <= _canvas.bounds.size.width * _areaFraction;
+    return [self flip:[t locationInView:_canvas]].x <= A15CornerReach(_sensitivity, _canvas.bounds.size.width);
 }
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
     return _infos.count && !_active && (!_lockOnly || A15DeviceLocked());

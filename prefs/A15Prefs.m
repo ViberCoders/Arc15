@@ -260,7 +260,7 @@ static NSString *buttonTitle(NSDictionary *b) {
 // a list of allowed words, a [low, high] range, or a switch.
 static NSDictionary *backupKeys(void) {
     return @{@"verticalPosition": @[@"bottom", @"top"], @"horizontalPosition": @[@"left", @"right"],
-             @"maxDragDistance": @[@20, @120], @"activeAreaWidth": @[@5, @100], @"sensitivity": @[@1, @5],
+             @"maxDragDistance": @[@20, @120], @"sensitivity": @[@1, @5],
              @"lockscreenOnly": NSNull.null};
 }
 static BOOL settingValid(id value, id rule) {

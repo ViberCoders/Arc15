@@ -265,7 +265,7 @@ NSString *A15SymbolForButton(NSDictionary *button) {
 
 void A15LogEnvironment(void) {
     struct utsname u; uname(&u);
-    A15Log(@"ARC15 1.0.0 on %s, iOS %@", u.machine, UIDevice.currentDevice.systemVersion);
+    A15Log(@"ARC15 " A15_VERSION @" on %s, iOS %@", u.machine, UIDevice.currentDevice.systemVersion);
     NSDictionary *need = @{
         @"SBMainSwitcherViewController": @[@"toggleMainSwitcherNoninteractivelyWithSource:animated:", @"recentAppLayouts"],
         @"SBMainWorkspace": @[@"systemService:handleOpenApplicationRequest:withCompletion:"],

@@ -11,7 +11,7 @@ For rootless iOS 15, by 0utlier.
 - **14 kinds of button:** Open an App, Home, App Switcher, Previous App, Lock, Control Center, Notification Center, Siri, Screenshot, Screen Recording, Flashlight, Play/Pause, Mute and Remote Companion
 - The arc follows your finger as it opens and closes
 - Works in apps, on the Home Screen and on the Lock Screen
-- Any corner, with adjustable drag distance, active area and sensitivity
+- Any corner, with adjustable drag distance and sensitivity
 - Export and import your buttons and settings
 
 ## Requirements

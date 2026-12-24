@@ -1,15 +1,14 @@
-"""Writes the plists and icons. Usage: resources.py <bundle resources dir> <package root>
+"""Writes the plists and icons. Usage: resources.py <bundle resources dir> <package root> <version>
 Run with --artwork to redraw addon/arc15.png and docs/icon.png."""
 import os
 import plistlib
 import sys
-from math import pi
+from math import cos, pi, sin
 
 import cairocffi as cairo
 
 DOMAIN = 'com.0utlier.arc15'
 CHANGED = DOMAIN + '/changed'
-VERSION = '1.0.0'
 
 
 def group(label=None, footer=None):
@@ -23,8 +22,8 @@ def pref(cell, key, default, **extra):
     return dict(cell=cell, key=key, default=default, defaults=DOMAIN, PostNotification=CHANGED, **extra)
 
 
-def segment(key, titles, values):
-    return pref('PSSegmentCell', key, values[0], validTitles=titles, validValues=values)
+def segment(key, default, titles, values):
+    return pref('PSSegmentCell', key, default, validTitles=titles, validValues=values)
 
 
 def slider(key, default, low, high):
@@ -39,16 +38,14 @@ ROOT = {'title': 'ARC15', 'items': [
     group(footer='Choose buttons for ARC'),
     {'cell': 'PSLinkCell', 'label': 'Buttons', 'detail': 'A15ButtonsController'},
     group('Corner'),
-    segment('verticalPosition', ['Bottom', 'Top'], ['bottom', 'top']),
-    segment('horizontalPosition', ['Left', 'Right'], ['left', 'right']),
+    segment('verticalPosition', 'bottom', ['Bottom', 'Top'], ['bottom', 'top']),
+    segment('horizontalPosition', 'right', ['Left', 'Right'], ['left', 'right']),
     pref('PSSwitchCell', 'lockscreenOnly', False, label='Lock Screen Only'),
     group('Drag Distance', 'How far to swipe before the arc is fully open. Default is 60.'),
     slider('maxDragDistance', 60., 20., 120.),
-    group('Active Area', 'How much of the edge responds, as a percentage of its width. Default is 25.'),
-    slider('activeAreaWidth', 25., 5., 100.),
-    group('Sensitivity', 'How far from the edge a swipe can start. Default is 2.5.'),
-    slider('sensitivity', 2.5, 1., 5.),
-    group('Backup', 'Importing replaces your current buttons and settings.'),
+    group('Sensitivity', 'How far from the corner a swipe can start. 1 is right in the corner. Default is 3.'),
+    slider('sensitivity', 3., 1., 5.),
+    group('Backup'),
     button('Export', 'exportPrefs'),
     button('Import', 'importPrefs'),
     group('Troubleshooting', 'Original Arc by @Muirey03 on X'),
@@ -58,7 +55,7 @@ ROOT = {'title': 'ARC15', 'items': [
 INFO = {
     'CFBundleDevelopmentRegion': 'en', 'CFBundleExecutable': 'ARC15Prefs', 'CFBundleIdentifier': DOMAIN + '.prefs',
     'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleName': 'ARC15Prefs', 'CFBundlePackageType': 'BNDL',
-    'CFBundleShortVersionString': VERSION, 'CFBundleVersion': '1', 'NSPrincipalClass': 'A15RootListController',
+    'CFBundleVersion': '1', 'NSPrincipalClass': 'A15RootListController',
     'MinimumOSVersion': '15.0', 'CFBundleSupportedPlatforms': ['iPhoneOS'],
 }
 ENTRY = {'entry': {'bundle': 'ARC15Prefs', 'cell': 'PSLinkCell', 'detail': 'A15RootListController',
@@ -72,7 +69,7 @@ def write_plist(path, obj):
 
 
 def write_icon(path, size, rounded=True):
-    """A sweep opening from the corner over the number 15, on a 100-unit square."""
+    """An arc of buttons, one picked, opening from the corner around the number 15, on a 100-unit square."""
     s = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
     c = cairo.Context(s)
     c.scale(size / 100, size / 100)
@@ -82,12 +79,12 @@ def write_icon(path, size, rounded=True):
             c.arc(x, y, r, (i - 1) * pi / 2, i * pi / 2)
         c.close_path()
         c.clip()
-    g = cairo.LinearGradient(0, 0, 100, 100)
-    g.add_color_stop_rgb(0, .99, .50, .28); g.add_color_stop_rgb(1, .80, .13, .42)
-    c.set_source(g); c.paint()
-    c.set_line_cap(cairo.LINE_CAP_ROUND)
-    c.set_source_rgb(1, 1, 1); c.set_line_width(11)
-    c.arc(14, 86, 66, -pi / 2 + .02, -.02); c.stroke()
+    c.set_source_rgb(0, 0, 0); c.paint()
+    c.set_source_rgb(1, 1, 1)
+    for i in range(5):
+        a = pi / 2 * i / 4
+        c.arc(15 + 66 * cos(a), 85 - 66 * sin(a), 11.5 if i == 2 else 7.2, 0, 2 * pi)
+        c.fill()
     c.set_line_cap(cairo.LINE_CAP_ROUND); c.set_line_join(cairo.LINE_JOIN_ROUND); c.set_line_width(8)
     c.translate(16, 85); c.scale(.84, .84); c.translate(-16, -85)
     c.move_to(16.5, 54.5); c.line_to(24, 48.5); c.line_to(24, 82); c.stroke()          # 1
@@ -102,9 +99,9 @@ if __name__ == '__main__':
         write_icon('addon/arc15.png', 180, rounded=False)
         write_icon('docs/icon.png', 512)
         sys.exit()
-    bundle, package = sys.argv[1:3]
+    bundle, package, version = sys.argv[1:4]
     write_plist(bundle + '/Root.plist', ROOT)
-    write_plist(bundle + '/Info.plist', INFO)
+    write_plist(bundle + '/Info.plist', dict(INFO, CFBundleShortVersionString=version))
     write_plist(package + '/Library/PreferenceLoader/Preferences/ARC15.plist', ENTRY)
     write_plist(package + '/Library/MobileSubstrate/DynamicLibraries/ARC15.plist', FILTER)
     for size, name in ((29, 'icon.png'), (58, 'icon@2x.png'), (87, 'icon@3x.png')):

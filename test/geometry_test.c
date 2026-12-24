@@ -16,4 +16,6 @@ int main(void){
   }
   // The arc must keep pace with the finger: about 2.9pt of growth per point moved at the default setting.
   for(int n=1;n<=13;n++){ A15Layout l=A15MakeLayout(n,320); double pace=l.radius/A15Travel(l,60); assert(pace>2.9&&pace<2.93); }
+  for(int w=320;w<=932;w+=4) for(double s=1;s<=5;s+=.5){ double r=A15CornerReach(s,w);   // never reaches the middle
+    assert(r>=20&&r<w*.45); assert(s==1||r>=A15CornerReach(s-.5,w)); }
   puts("all layouts ok"); }
