@@ -13,6 +13,7 @@
 }
 - (NSArray *)loadSpecifiersFromPlistName:(NSString *)name target:(id)target;
 - (void)reloadSpecifiers;
+- (UITableView *)table;
 @end
 
 static NSArray<NSDictionary *> *loadButtons(void) {
@@ -498,6 +499,27 @@ static UIImage *rowImage(NSDictionary *b) {
 - (NSArray *)specifiers {
     if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
     return _specifiers;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.navigationItem.titleView = [UIView new];   // the header below shows the name instead
+    if (![self respondsToSelector:@selector(table)]) return;
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"icon" inBundle:[NSBundle bundleForClass:A15RootListController.class] compatibleWithTraitCollection:nil]];
+    UILabel *name = [UILabel new];
+    name.text = @"ARC15";
+    name.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, name]];
+    row.spacing = 8;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    UITableView *table = [self table];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, table.bounds.size.width, 56)];
+    [header addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.centerXAnchor constraintEqualToAnchor:header.centerXAnchor],
+        [row.centerYAnchor constraintEqualToAnchor:header.centerYAnchor constant:4],
+    ]];
+    table.tableHeaderView = header;
 }
 - (void)say:(NSString *)title text:(NSString *)text {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
