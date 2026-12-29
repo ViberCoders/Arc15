@@ -2,7 +2,7 @@
   "api": 1,
   "id": "arc15",
   "name": "ARC15",
-  "icon": "arc15.png",
+  "icon": "arc15-purple.png",
   "actions": [
     {
       "command": "open",

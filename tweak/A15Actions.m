@@ -6,6 +6,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <notify.h>
+#import <spawn.h>
 #import <mach/mach_time.h>
 #import <sys/utsname.h>
 
@@ -227,6 +228,59 @@ static BOOL doRemote(NSDictionary *button) {
     return notify_post(A15_BUTTON) == NOTIFY_STATUS_OK;
 }
 
+#pragma mark Power
+
+extern char **environ;
+
+// Straight to the kernel: no exit handlers that could crash on the way out and be taken for a
+// tweak crash, and no SIGTERM, which ElleKit reads as "leave safe mode".
+static void restartSpringBoard(void) { _exit(0); }
+
+static void respring(void) {
+    const char *tool = "/var/jb/usr/bin/sbreload";
+    char *const argv[] = { (char *)"sbreload", NULL };
+    pid_t pid;
+    BOOL started = posix_spawn(&pid, tool, NULL, NULL, argv, environ) == 0;
+    // Still here well after it should have worked? Then restart the plain way.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, started ? 8 * NSEC_PER_SEC : 0), dispatch_get_main_queue(), ^{ restartSpringBoard(); });
+}
+
+static BOOL safeMode(void) {
+    if (![NSFileManager.defaultManager fileExistsAtPath:@"/var/jb/usr/lib/ellekit/MobileSafety.dylib"]) return NO;
+    if (![NSData.data writeToFile:@"/var/mobile/.eksafemode" atomically:YES]) return NO;   // ElleKit's own marker
+    restartSpringBoard();
+    return YES;
+}
+
+static BOOL powerOff(void) {
+    id manager = getObj(UIApplication.sharedApplication, @"restartManager");
+    SEL s = NSSelectorFromString(@"shutdownForReason:");
+    if (can(manager, s)) { CALL(void, id)(manager, s, @"ARC15"); return YES; }
+    id service = shared(@"FBSystemService");
+    s = NSSelectorFromString(@"shutdownAndReboot:");
+    if (!can(service, s)) return NO;
+    CALL(void, BOOL)(service, s, NO);
+    return YES;
+}
+
+void A15PerformPower(NSString *option) {
+    A15Log(@"power: %@", option);
+    // This restart is on purpose, so it must not count towards the crash guard.
+    [NSFileManager.defaultManager removeItemAtPath:A15_GUARD error:nil];
+    BOOL ok = YES;
+    @try {
+        if      ([option isEqual:@"respring"])    respring();
+        else if ([option isEqual:@"springboard"]) restartSpringBoard();
+        else if ([option isEqual:@"safemode"])    ok = safeMode();
+        else if ([option isEqual:@"poweroff"])    ok = powerOff();
+    } @catch (NSException *e) {
+        A15Log(@"power %@ threw %@: %@", option, e.name, e.reason);
+    }
+    if (!ok) A15Log(@"power %@ is UNAVAILABLE here", option);
+}
+
+#pragma mark Run a button
+
 void A15Perform(NSDictionary *button) {
     NSString *t = button[@"type"];
     BOOL ok = NO;
@@ -260,6 +314,10 @@ NSString *A15SymbolForButton(NSDictionary *button) {
         if (can(mc, @selector(isPlaying))) return getBool(mc, @"isPlaying") ? @"pause.fill" : @"play.fill";
     }
     if ([t isEqual:@"remote"]) return A15RemoteSymbol(A15RemoteNumber(button));
+    if ([t isEqual:@"power"]) {
+        NSArray *rows = A15PowerOptions(button);
+        if (rows.count == 1) return rows[0][2];
+    }
     return A15ActionInfo(t)[2] ?: @"questionmark";
 }
 

@@ -1,5 +1,5 @@
 """Writes the plists and icons. Usage: resources.py <bundle resources dir> <package root> <version>
-Run with --artwork to redraw addon/arc15.png and docs/icon.png."""
+Run with --artwork to redraw addon/arc15-purple.png and docs/icon-purple.png."""
 import os
 import plistlib
 import sys
@@ -79,12 +79,16 @@ def write_icon(path, size, rounded=True):
             c.arc(x, y, r, (i - 1) * pi / 2, i * pi / 2)
         c.close_path()
         c.clip()
-    c.set_source_rgb(0, 0, 0); c.paint()
-    c.set_source_rgb(1, 1, 1)
+    g = cairo.LinearGradient(0, 0, 0, 100)
+    g.add_color_stop_rgb(0, .663, .455, .988)   # a974fc
+    g.add_color_stop_rgb(1, .365, .153, .776)   # 5d27c6
+    c.set_source(g); c.paint()
     for i in range(5):
         a = pi / 2 * i / 4
+        c.set_source_rgb(*((.439, .784, 1) if i in (1, 3) else (1, 1, 1)))   # 70c8ff, white
         c.arc(15 + 66 * cos(a), 85 - 66 * sin(a), 11.5 if i == 2 else 7.2, 0, 2 * pi)
         c.fill()
+    c.set_source_rgb(1, 1, 1)
     c.set_line_cap(cairo.LINE_CAP_ROUND); c.set_line_join(cairo.LINE_JOIN_ROUND); c.set_line_width(8)
     c.translate(16, 85); c.scale(.84, .84); c.translate(-16, -85)
     c.move_to(16.5, 54.5); c.line_to(24, 48.5); c.line_to(24, 82); c.stroke()          # 1
@@ -96,8 +100,8 @@ def write_icon(path, size, rounded=True):
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--artwork']:
-        write_icon('addon/arc15.png', 180, rounded=False)
-        write_icon('docs/icon.png', 512)
+        write_icon('addon/arc15-purple.png', 180, rounded=False)
+        write_icon('docs/icon-purple.png', 512)
         sys.exit()
     bundle, package, version = sys.argv[1:4]
     write_plist(bundle + '/Root.plist', ROOT)
@@ -106,3 +110,5 @@ if __name__ == '__main__':
     write_plist(package + '/Library/MobileSubstrate/DynamicLibraries/ARC15.plist', FILTER)
     for size, name in ((29, 'icon.png'), (58, 'icon@2x.png'), (87, 'icon@3x.png')):
         write_icon(f'{bundle}/{name}', size)
+    # Package managers cache this one by path, so rename it (and Icon in control) when the artwork changes.
+    write_icon(f'{bundle}/package-purple.png', 180)

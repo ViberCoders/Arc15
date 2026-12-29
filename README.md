@@ -1,4 +1,4 @@
-<img src="docs/icon.png" width="96" alt="ARC15 icon">
+<img src="docs/icon-purple.png" width="96" alt="ARC15 icon">
 
 # ARC15
 
@@ -8,10 +8,11 @@ For rootless iOS 15, by 0utlier.
 
 ## Features
 
-- **14 kinds of button:** Open an App, Home, App Switcher, Previous App, Lock, Control Center, Notification Center, Siri, Screenshot, Screen Recording, Flashlight, Play/Pause, Mute and Remote Companion
+- **15 kinds of button:** Open an App, Home, App Switcher, Previous App, Lock, Control Center, Notification Center, Siri, Screenshot, Screen Recording, Flashlight, Play/Pause, Mute, Power Options and Remote Companion
 - The arc follows your finger as it opens and closes
 - Works in apps, on the Home Screen and on the Lock Screen
 - Any corner, with adjustable drag distance and sensitivity
+- Your own picture for any button, including apps
 - Export and import your buttons and settings
 
 ## Requirements
@@ -24,6 +25,19 @@ For rootless iOS 15, by 0utlier.
 
 Download the `.deb` from Releases, open it in Sileo, install it and respring. Then go to **Settings > ARC15 > Buttons**.
 
+## Buttons
+
+Tap a button in **Settings > ARC15 > Buttons** to give it a picture from your photo library. Drag and pinch to center it in the circle. **Use Original Icon** puts the old one back.
+
+**Power Options** can offer any of these. With one selected, the button does it straight away. With more, it shows a list. With none, the button is removed.
+
+| Option | What it does |
+|---|---|
+| Respring | Restarts SpringBoard and the display services with `sbreload` |
+| Restart SpringBoard | Restarts SpringBoard only |
+| Safe Mode | Restarts SpringBoard without tweaks, through ElleKit |
+| Power Off | Shuts the phone down |
+
 ## Remote Companion
 
 ARC15 works both ways with [Remote Companion](https://github.com/saihgupr/remotecompanion) through its add-on system. Install both and ARC15 appears under Settings > Add-ons in Remote Companion.
@@ -34,7 +48,7 @@ ARC15 works both ways with [Remote Companion](https://github.com/saihgupr/remote
 
 ## Backup
 
-**Export** saves your buttons and settings as a small JSON file. **Import** reads it back, skipping any app that is no longer installed and telling you which ones it skipped.
+**Export** saves your buttons, their pictures and your settings as a small JSON file. **Import** reads it back, skipping any app that is no longer installed and telling you which ones it skipped.
 
 ## Build
 

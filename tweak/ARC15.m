@@ -34,7 +34,7 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
 @implementation A15ButtonView {
     UIVisualEffectView *_blur;
     UIImageView *_icon;
-    BOOL _isAppIcon;
+    BOOL _isPicture;
 }
 - (instancetype)initWithInfo:(NSDictionary *)info size:(CGFloat)size {
     if (!(self = [super initWithFrame:CGRectMake(0, 0, size, size)])) return nil;
@@ -44,29 +44,65 @@ static double prefNum(NSString *key, double fallback, double lo, double hi) {
     self.clipsToBounds = YES;
     self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
 
-    if ([info[@"type"] isEqual:@"app"]) {
-        UIImage *img = A15AppIcon(info[@"bundleID"], 2);
-        if (img) { _isAppIcon = YES; _icon = [[UIImageView alloc] initWithImage:img]; }
-    }
-    if (!_icon) {
-        _icon = [UIImageView new];
-        _icon.tintColor = UIColor.whiteColor;
+    UIImage *custom = A15CustomImage(info);
+    UIImage *picture = custom ?: ([info[@"type"] isEqual:@"app"] ? A15AppIcon(info[@"bundleID"], 2) : nil);
+    _isPicture = picture != nil;
+    _icon = [[UIImageView alloc] initWithImage:picture];
+    _icon.tintColor = UIColor.whiteColor;
+    if (!picture || (custom && A15HasAlpha(custom))) {   // see-through pictures get the dark circle too
         _blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
         _blur.frame = self.bounds;
         [self addSubview:_blur];
     }
     _icon.contentMode = UIViewContentModeScaleAspectFit;
-    CGFloat inset = _isAppIcon ? 0 : size * 0.27;
+    CGFloat inset = _isPicture ? 0 : size * 0.27;
     _icon.frame = CGRectInset(self.bounds, inset, inset);
     [self addSubview:_icon];
     [self refresh];
     return self;
 }
 - (void)refresh {
-    if (_isAppIcon) return;
+    if (_isPicture) return;
     NSString *name = [_info[@"type"] isEqual:@"cancel"] ? @"xmark" : A15SymbolForButton(_info);
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:30 weight:UIImageSymbolWeightMedium];
     _icon.image = [UIImage systemImageNamed:name withConfiguration:cfg] ?: [UIImage systemImageNamed:@"questionmark" withConfiguration:cfg];
+}
+@end
+
+#pragma mark Power list
+
+@interface A15MenuView : UIView
+@end
+@implementation A15MenuView
+- (instancetype)initWithRows:(NSArray<NSArray<NSString *> *> *)rows picked:(void (^)(NSString *option))picked {
+    const CGFloat width = 260, rowHeight = 50;
+    NSArray *all = [rows arrayByAddingObject:@[@"", @"Cancel", @""]];
+    if (!(self = [super initWithFrame:CGRectMake(0, 0, width, rowHeight * all.count)])) return nil;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.layer.cornerRadius = 14;
+    self.clipsToBounds = YES;
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+    blur.frame = self.bounds;
+    [self addSubview:blur];
+    for (NSUInteger i = 0; i < all.count; i++) {
+        NSArray<NSString *> *row = all[i];
+        BOOL cancel = !row[0].length;
+        UIButtonConfiguration *cfg = UIButtonConfiguration.plainButtonConfiguration;
+        cfg.title = row[1];
+        cfg.image = cancel ? nil : [UIImage systemImageNamed:row[2]];
+        cfg.imagePadding = 12;
+        cfg.contentInsets = NSDirectionalEdgeInsetsMake(0, 18, 0, 18);
+        cfg.baseForegroundColor = [row[0] isEqual:@"poweroff"] ? UIColor.systemRedColor : cancel ? UIColor.secondaryLabelColor : UIColor.whiteColor;
+        UIButton *b = [UIButton buttonWithConfiguration:cfg primaryAction:[UIAction actionWithHandler:^(UIAction *_) { picked(cancel ? nil : row[0]); }]];
+        b.frame = CGRectMake(0, rowHeight * i, width, rowHeight);
+        b.contentHorizontalAlignment = cancel ? UIControlContentHorizontalAlignmentCenter : UIControlContentHorizontalAlignmentLeading;
+        [blur.contentView addSubview:b];
+        if (!i) continue;
+        UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, rowHeight * i, width, 1 / UIScreen.mainScreen.scale)];
+        line.backgroundColor = UIColor.separatorColor;
+        [blur.contentView addSubview:line];
+    }
+    return self;
 }
 @end
 
@@ -121,6 +157,7 @@ static Class makeCornerPanClass(void) {
     double _baseEdge, _baseBottomEdge;
     NSMutableArray<A15ButtonView *> *_buttons;
     A15ButtonView *_cancel;
+    A15MenuView *_menu;
     A15Layout _layout;
     BOOL _bottom, _left, _lockOnly, _active, _expanded, _pinned;
     double _dragDistance, _sensitivity, _progress, _builtFor;
@@ -260,7 +297,7 @@ static Class makeCornerPanClass(void) {
 - (double)reach { return A15CornerReach(_sensitivity, _canvas.bounds.size.width); }
 
 - (BOOL)acceptsTouch:(UITouch *)t {
-    if (!_infos.count || _active || !t || (_lockOnly && !A15DeviceLocked())) return NO;
+    if (!_infos.count || _active || _menu || !t || (_lockOnly && !A15DeviceLocked())) return NO;
     [self matchOrientation];
     CGPoint p = [self cornerPointForTouch:t];
     BOOL ok = p.x <= [self reach];
@@ -326,6 +363,7 @@ static Class makeCornerPanClass(void) {
 
 - (void)begin {
     _generation++;
+    for (UIView *v in _canvas.subviews) v.hidden = NO;
     _active = YES; _expanded = NO; _pinned = NO; _selected = -2; _progress = 0;
     [self matchOrientation];
     [self buildButtons];
@@ -394,12 +432,63 @@ static Class makeCornerPanClass(void) {
                      animations:^{ [self layoutAt:0]; }
                      completion:^(BOOL done) { if (gen == self->_generation) self->_window.hidden = YES; }];
     if (!chosen) return;
+    if ([chosen[@"type"] isEqual:@"power"]) {
+        NSArray *rows = A15PowerOptions(chosen);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 320 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (rows.count == 1) A15PerformPower(rows[0][0]);
+            else if (rows.count && !self->_active && !self->_menu) [self showMenu:rows];
+        });
+        return;
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait ? 400 * NSEC_PER_MSEC : 0), dispatch_get_main_queue(), ^{ A15Perform(chosen); });
+}
+
+#pragma mark Power list
+
+- (void)showMenu:(NSArray *)rows {
+    NSUInteger gen = ++_generation;
+    [self matchOrientation];
+    for (UIView *v in _canvas.subviews) v.hidden = YES;   // the closed arc, tucked in the corner
+    __weak typeof(self) weak = self;
+    _menu = [[A15MenuView alloc] initWithRows:rows picked:^(NSString *option) {
+        [weak closeMenu];
+        if (!option) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ A15PerformPower(option); });
+    }];
+    CGSize s = _canvas.bounds.size;
+    _menu.center = CGPointMake(s.width / 2, s.height / 2);
+    _menu.alpha = 0;
+    [_canvas addSubview:_menu];
+    _window.takesTouches = YES;
+    _window.hidden = NO;
+    [UIView animateWithDuration:0.2 animations:^{
+        self->_menu.alpha = 1;
+        self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (gen == self->_generation) [self closeMenu];
+    });
+}
+- (void)closeMenu {
+    if (!_menu) return;
+    A15MenuView *menu = _menu;
+    _menu = nil;
+    _window.takesTouches = NO;
+    NSUInteger gen = _generation;
+    [UIView animateWithDuration:0.15 animations:^{
+        menu.alpha = 0;
+        self.view.backgroundColor = UIColor.clearColor;
+    } completion:^(BOOL done) {
+        [menu removeFromSuperview];
+        for (UIView *v in self->_canvas.subviews) v.hidden = NO;
+        if (gen == self->_generation) self->_window.hidden = YES;
+    }];
 }
 
 #pragma mark Held open for tapping (Remote Companion's "Open ARC15")
 
 - (void)togglePinned {
+    if (_menu) { [self closeMenu]; return; }
     if (_active) { if (_pinned) [self finishPerforming:NO]; return; }
     if (!_infos.count) { A15Log(@"nothing to open, no buttons chosen"); return; }
     [self begin];
@@ -414,6 +503,10 @@ static Class makeCornerPanClass(void) {
     });
 }
 - (void)tapped:(UITapGestureRecognizer *)g {
+    if (_menu) {
+        if (!CGRectContainsPoint(_menu.frame, [g locationInView:_canvas])) [self closeMenu];
+        return;
+    }
     if (!_pinned) return;
     CGPoint p = [self flip:[g locationInView:_canvas]];
     _selected = fabs(hypot(p.x, p.y) - _layout.radius) <= fmax(_layout.size, 44) ? A15HitIndex(_layout, p.x, p.y, _bottom) : -1;
