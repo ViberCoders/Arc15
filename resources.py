@@ -48,7 +48,7 @@ ROOT = {'title': 'ARC15', 'items': [
     group('Backup'),
     button('Export', 'exportPrefs'),
     button('Import', 'importPrefs'),
-    group('Troubleshooting', 'Original Arc by @Muirey03 on X'),
+    group('Troubleshooting', 'Original Arc by @Muirey03 on X\nVersion {version}'),
     button('Copy Diagnostic Log', 'copyLog'),
     button('Reset to Defaults', 'resetAll'),
 ]}
@@ -104,6 +104,8 @@ if __name__ == '__main__':
         write_icon('docs/icon-purple.png', 512)
         sys.exit()
     bundle, package, version = sys.argv[1:4]
+    for item in ROOT['items']:
+        if 'footerText' in item: item['footerText'] = item['footerText'].replace('{version}', version)
     write_plist(bundle + '/Root.plist', ROOT)
     write_plist(bundle + '/Info.plist', dict(INFO, CFBundleShortVersionString=version))
     write_plist(package + '/Library/PreferenceLoader/Preferences/ARC15.plist', ENTRY)
